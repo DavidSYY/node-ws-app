@@ -7,10 +7,10 @@ const { WebSocketServer } = require('ws');
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const UUID = (process.env.UUID || '').toLowerCase();
 
-// Nodes served by /sub. Domains are filled in after deployment.
+// Nodes served by /sub (Render free services, verified 2026-12-15).
 const NODES = [
-  { remark: '美国加利福尼亚机房', domain: 'us-placeholder.up.railway.app' },
-  { remark: '新加坡机房', domain: 'sg-placeholder.up.railway.app' },
+  { remark: '美国俄勒冈机房', domain: 'node-ws-oregon.onrender.com' },
+  { remark: '新加坡机房', domain: 'node-ws-singapore.onrender.com' },
 ];
 
 function buildSubscription() {
