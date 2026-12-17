@@ -63,7 +63,7 @@ function connectOut(host, port, cb) {
 const NODES = [
   { remark: '美国俄勒冈机房', domain: 'node-ws-oregon.onrender.com' },
   { remark: '新加坡机房', domain: 'node-ws-singapore.onrender.com' },
-  { remark: '美国随机出口', domain: 'node-ws-home.onrender.com' },
+  { remark: '美国住宅出口', domain: 'node-ws-home.onrender.com' },
 ];
 
 function buildSubscription() {
