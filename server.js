@@ -2,15 +2,68 @@
 
 const http = require('http');
 const net = require('net');
+const tls = require('tls');
 const { WebSocketServer } = require('ws');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const UUID = (process.env.UUID || '').toLowerCase();
+// Optional upstream HTTPS proxy (e.g. URnetwork residential exit).
+// When set, VLESS TCP connections egress through it instead of directly.
+const UPSTREAM = process.env.UPSTREAM_PROXY || '';
+
+// Open a TCP connection to host:port, via UPSTREAM CONNECT if configured.
+// Calls cb(err, socket); any bytes the target sent early are unshifted.
+function connectOut(host, port, cb) {
+  if (!UPSTREAM) {
+    const s = net.connect(port, host);
+    s.once('connect', () => cb(null, s));
+    s.once('error', cb);
+    return;
+  }
+  let up;
+  try { up = new URL(UPSTREAM); } catch (e) { cb(e); return; }
+  const upPort = parseInt(up.port || '443', 10);
+  const raw = net.connect(upPort, up.hostname);
+  raw.once('error', cb);
+  raw.once('connect', () => {
+    const sock = up.protocol === 'https:'
+      ? tls.connect({ socket: raw, servername: up.hostname })
+      : raw;
+    const readyEvent = up.protocol === 'https:' ? 'secureConnect' : 'connect';
+    const onReady = () => {
+      sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`);
+      let buf = Buffer.alloc(0);
+      const onData = (d) => {
+        buf = Buffer.concat([buf, d]);
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) {
+          if (buf.length > 16384) { sock.destroy(); cb(new Error('upstream header too big')); }
+          return;
+        }
+        sock.removeListener('data', onData);
+        const status = buf.subarray(0, idx).toString('latin1').split('\r\n')[0];
+        if (!/ 200\b/.test(status)) {
+          sock.destroy();
+          cb(new Error(`upstream CONNECT failed: ${status}`));
+          return;
+        }
+        const leftover = buf.subarray(idx + 4);
+        if (leftover.length) sock.unshift(leftover);
+        cb(null, sock);
+      };
+      sock.on('data', onData);
+    };
+    if (up.protocol === 'https:') sock.once(readyEvent, onReady);
+    else onReady();
+    sock.once('error', cb);
+  });
+}
 
 // Nodes served by /sub (Render free services, verified 2026-12-15).
 const NODES = [
   { remark: '美国俄勒冈机房', domain: 'node-ws-oregon.onrender.com' },
   { remark: '新加坡机房', domain: 'node-ws-singapore.onrender.com' },
+  { remark: '美国随机出口', domain: 'node-ws-home.onrender.com' },
 ];
 
 function buildSubscription() {
@@ -125,23 +178,27 @@ wss.on('connection', (ws) => {
     established = true;
     headerBuf = Buffer.alloc(0);
 
-    tcp = net.connect(parsed.port, parsed.host);
-    tcp.setKeepAlive(true);
-    tcp.setTimeout(15000);
+    const pending = [];
     let connected = false;
-    tcp.on('connect', () => {
+    ws.on('message', (data) => {
+      if (!connected) pending.push(Buffer.isBuffer(data) ? data : Buffer.from(data));
+    });
+    connectOut(parsed.host, parsed.port, (err, sock) => {
+      if (err) { closeAll(); return; }
+      tcp = sock;
       connected = true;
-      tcp.setTimeout(0);
+      tcp.setKeepAlive(true);
       // VLESS response header: version 0, no addons.
       ws.send(Buffer.from([0, 0]));
       if (parsed.payload.length) tcp.write(parsed.payload);
+      for (const p of pending) tcp.write(p);
+      pending.length = 0;
+      tcp.on('data', (d) => {
+        if (ws.readyState === ws.OPEN) ws.send(d);
+      });
+      tcp.on('error', closeAll);
+      tcp.on('close', closeAll);
     });
-    tcp.on('data', (d) => {
-      if (ws.readyState === ws.OPEN) ws.send(d);
-    });
-    tcp.on('timeout', () => { if (!connected) closeAll(); });
-    tcp.on('error', closeAll);
-    tcp.on('close', closeAll);
   });
 
   ws.on('close', closeAll);
